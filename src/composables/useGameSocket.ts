@@ -2,12 +2,14 @@ import type { GameSnapshot, RoomSnapshot } from '@/types/game'
 /* eslint-disable style/max-statements-per-line */
 import { ensurePlayerAccessToken } from '@/api/player'
 import { ensureAnonymousSession, roomApi } from '@/api/turtle'
+import { createJudgements } from '@/composables/gameJudgements'
 import { resolveWebSocketUrl } from '@/config/endpoints'
 import { GameSocketError } from '@/utils/serviceError'
 
 interface PendingRequest { resolve: (value: unknown) => void, reject: (reason: Error) => void }
 interface SocketEnvelope { event?: string, request_id?: string, data?: Record<string, unknown> }
 
+const judgements = createJudgements()
 const wsUrl = resolveWebSocketUrl()
 const connected = ref(false)
 const reconnecting = ref(false)
@@ -238,6 +240,7 @@ export function useGameSocket() {
     }, Math.min(1000 * 2 ** attempts++, 15000))
   }
   function disconnectAndClear() {
+    judgements.reset()
     connectionGeneration++
     attempts = 0
     needsSnapshotRecovery = false
@@ -267,11 +270,10 @@ export function useGameSocket() {
     await connect()
     return sendConnected<T>(event, data, waitForResponse)
   }
-  async function sendConnected<T>(event: string, data: Record<string, unknown>, waitForResponse = true, timeoutMs = 0): Promise<T> {
+  async function sendConnected<T>(event: string, data: Record<string, unknown>, waitForResponse = true, timeoutMs = 0, request_id = createRequestId()): Promise<T> {
     const currentSocket = socket
     if (!currentSocket || !connected.value)
       throw new Error('websocket.disconnected')
-    const request_id = createRequestId()
     if (!waitForResponse) {
       currentSocket.send({ data: JSON.stringify({ event, request_id, data }) })
       return undefined as T
@@ -297,7 +299,14 @@ export function useGameSocket() {
       } })
     })
   }
+  const transport = {
+    connect,
+    nextId: createRequestId,
+    request: <T>(event: string, data: Record<string, unknown>, id: string, timeout: number) => sendConnected<T>(event, data, true, timeout, id),
+    release: (id: string) => pending.get(id)?.reject(new Error('websocket.cancelled')),
+  }
   return {
+    recovering: judgements.recovering,
     connected,
     reconnecting,
     gameSnapshot,
@@ -311,9 +320,9 @@ export function useGameSocket() {
     connect,
     disconnectAndClear,
     join: (game_id: string) => send<GameSnapshot>('v1.game.join', { game_id }),
-    ask: (game_id: string, question: string) => send<GameSnapshot>('v1.game.question', { game_id, question }),
+    ask: (game_id: string, question: string) => judgements.run(transport, game_id, 'question', question),
     hint: (game_id: string, level: number) => send<GameSnapshot>('v1.game.hint', { game_id, level }),
-    guess: (game_id: string, guess: string) => send<GameSnapshot>('v1.game.guess', { game_id, guess }),
+    guess: (game_id: string, guess: string) => judgements.run(transport, game_id, 'guess', guess),
     abandon: (game_id: string) => send<GameSnapshot>('v1.game.abandon', { game_id }),
     next: (game_id: string) => send<{ room_id: string, question_id: string, game_id: string }>('v1.game.next', { game_id }),
     roomJoin: (room_id: string) => send<RoomSnapshot>('v1.room.join', { room_id }),

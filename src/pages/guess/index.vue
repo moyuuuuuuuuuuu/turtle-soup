@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useGameSocket } from '@/composables/useGameSocket'
+import { judgementText } from '@/locales/judgement'
 import { useGameStore } from '@/store/gameStore'
 
 definePage({ name: 'guess', style: { navigationBarTitleText: '提交真相' } })
@@ -20,10 +21,16 @@ async function submit() {
 }
 
 async function doSubmit() {
+  if (busy.value || !guess.value.trim())
+    return
   confirmOpen.value = false
+  const requestedId = gameId.value
   busy.value = true
   try {
-    store.setGame(await socket.guess(gameId.value, guess.value))
+    const result = await socket.guess(requestedId, guess.value)
+    if (requestedId !== gameId.value)
+      return
+    store.setGame(result)
     router.replace({ name: 'game', params: { id: gameId.value }, query: { show_result: '1' } })
   }
   catch (error) {
@@ -72,7 +79,7 @@ function goBack() {
           返回继续提问
         </button>
         <button class="btn-primary" :disabled="!guess.trim() || busy" :loading="busy" @click="submit">
-          提交真相 →
+          {{ busy ? (socket.recovering.value.includes(gameId) ? judgementText.checking : judgementText.waiting) : '提交真相 →' }}
         </button>
       </view>
 

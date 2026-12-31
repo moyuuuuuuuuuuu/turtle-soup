@@ -4,6 +4,7 @@ import type { GameMessage } from '@/types/game'
 import { gameApi, roomApi, TurtleApiError } from '@/api/turtle'
 import { useGameSocket } from '@/composables/useGameSocket'
 import { resolveShareUrl } from '@/config/endpoints'
+import { judgementText } from '@/locales/judgement'
 import { useGameStore } from '@/store/gameStore'
 import { usePlayerStore } from '@/store/playerStore'
 import { exitAbandonedRoom } from '@/utils/abandonedRoom'
@@ -506,7 +507,7 @@ async function ask() {
     if (!question.value)
       question.value = text
     errorMessage.value = (error as Error).message
-    uni.showToast({ title: '判定失败，可原样重试', icon: 'none' })
+    uni.showToast({ title: errorMessage.value || judgementText.failed, icon: 'none' })
   }
   finally {
     busy.value = false
@@ -1251,7 +1252,7 @@ onUnmounted(() => {
                       返回继续提问
                     </button>
                     <button class="btn-brand" :disabled="!truthDraft.trim() || busy" @click="submitBottom">
-                      {{ busy ? '判断中…' : '提交真相' }}
+                      {{ busy ? (socket.recovering.value.includes(gameId) ? judgementText.checking : judgementText.waiting) : '提交真相' }}
                     </button>
                   </view>
                   <text class="truth-note hgt-mono">
@@ -1360,7 +1361,7 @@ onUnmounted(() => {
                       </view>
                       <view v-if="busy && !readonlyMode" class="waiting-row">
                         <text class="waiting-text hgt-mono">
-                          主持人正在判断…
+                          {{ socket.recovering.value.includes(gameId) ? judgementText.checking : judgementText.waiting }}
                           <text class="waiting-dots">
                             · · ·
                           </text>
@@ -1471,9 +1472,9 @@ onUnmounted(() => {
               </view>
               <view v-else-if="!showTruthStage && !readonlyMode && canInput" class="composer">
                 <view v-if="errorMessage" class="stage-error">
-                  <text>主持人暂时没有回应</text>
+                  <text>{{ errorMessage }}</text>
                   <button class="retry-btn hgt-mono" @click="ask">
-                    重新询问
+                    {{ judgementText.retry }}
                   </button>
                 </view>
                 <view class="composer-secondary">

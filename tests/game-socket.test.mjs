@@ -5,8 +5,12 @@ import { createClock, flushPromises, loadModule } from './helpers/runtime.mjs'
 function setup(ensureToken = async () => 'test-token') {
   const sockets = []
   const clock = createClock()
+  const errors = loadModule('src/utils/serviceError.ts')
   const module = loadModule('src/composables/useGameSocket.ts', {
-    '@/utils/serviceError': loadModule('src/utils/serviceError.ts'),
+    '@/composables/gameJudgements': loadModule('src/composables/gameJudgements.ts', {
+      '@/utils/serviceError': errors,
+    }, { ...clock, ref: value => ({ value }) }),
+    '@/utils/serviceError': errors,
     '@/api/player': { ensurePlayerAccessToken: ensureToken },
     '@/api/turtle': { ensureAnonymousSession: async () => 'test-anonymous', roomApi: { leave: async () => {} } },
     '@/config/endpoints': { resolveWebSocketUrl: () => 'ws://test.invalid' },
@@ -180,4 +184,101 @@ test('a snapshot timeout closes the incomplete recovery and schedules another at
   runtime.clock.run(2000)
   await flushPromises()
   assert.equal(runtime.sockets.length, 3)
+})
+
+test('lost question reply triggers only read-only checks and recovers committed snapshot', async () => {
+  const runtime = setup()
+  const { api, sockets, clock } = runtime
+  await connect(runtime)
+  const socket = sockets[0]
+  const action = api.ask('g', 'q')
+  await flushPromises()
+  const original = socket.sent.at(-1)
+  await assert.rejects(api.ask('g', 'q'), /system.busy/)
+  clock.run(12000)
+  await flushPromises()
+  assert.equal(socket.sent.at(-1).event, 'v1.game.request.status')
+  assert.equal(socket.sent.at(-1).data.target_request_id, original.request_id)
+  assert.equal(api.recovering.value.includes('g'), true)
+  socket.reply('v1.game.request.result', { state: 'processing' })
+  await flushPromises()
+  clock.run(5000)
+  await flushPromises()
+  socket.reply('v1.game.request.result', { state: 'completed', snapshot: { id: 'g', status: 'playing' } })
+  assert.equal((await action).id, 'g')
+  assert.equal(api.recovering.value.length, 0)
+  assert.equal(socket.sent.filter(x => x.event === 'v1.game.question').length, 1)
+})
+
+test('timeout releases the UI and a manual retry of the same guess checks its original id', async () => {
+  const runtime = setup()
+  const { api, sockets, clock } = runtime
+  await connect(runtime)
+  const original = api.guess('g', 'my guess')
+  await flushPromises()
+  const socket = sockets[0]
+  const id = socket.sent.at(-1).request_id
+  const failure = assert.rejects(original, e => e.code === 'ai.workflow_timeout')
+  clock.run(90000)
+  await failure
+  const retry = api.guess('g', 'my guess')
+  await flushPromises()
+  assert.equal(socket.sent.at(-1).data.target_request_id, id)
+  socket.reply('v1.game.request.result', { state: 'completed', snapshot: { id: 'g', status: 'solved' } })
+  assert.equal((await retry).status, 'solved')
+  assert.equal(socket.sent.filter(x => x.event === 'v1.game.guess').length, 1)
+})
+
+test('disconnect during judgement checks original request on new connection without replay', async () => {
+  const runtime = setup()
+  const { api, sockets, clock } = runtime
+  await connect(runtime)
+  const action = api.ask('g', 'q')
+  await flushPromises()
+  const target = sockets[0].sent.at(-1).request_id
+  sockets[0].closeHandler()
+  await flushPromises()
+  clock.run(1000)
+  await flushPromises()
+  sockets[1].authenticate()
+  await flushPromises()
+  assert.equal(sockets[1].sent.at(-1).data.target_request_id, target)
+  sockets[1].reply('v1.game.request.result', { state: 'failed', code: 'ai.workflow_timeout' })
+  await assert.rejects(action, e => e.code === 'ai.workflow_timeout')
+  assert.equal(sockets[1].sent.some(x => x.event === 'v1.game.question'), false)
+})
+
+test('logout cancels polling and does not send an old question after sign-in', async () => {
+  const runtime = setup()
+  await connect(runtime)
+  const action = runtime.api.ask('g', 'q')
+  await flushPromises()
+  runtime.clock.run(12000)
+  await flushPromises()
+  runtime.api.disconnectAndClear()
+  await assert.rejects(action, /websocket.disconnected/)
+  await connect(runtime)
+  runtime.clock.run(5000)
+  await flushPromises()
+  assert.equal(runtime.sockets[1].sent.length, 1)
+  assert.equal(runtime.api.recovering.value.length, 0)
+})
+
+test('wrong game cannot complete a judgement and late connect cannot send after deadline', async () => {
+  const runtime = setup()
+  await connect(runtime)
+  const action = runtime.api.ask('g', 'q')
+  await flushPromises()
+  runtime.clock.run(12000)
+  await flushPromises()
+  runtime.sockets[0].reply('v1.game.request.result', { state: 'completed', snapshot: { id: 'other' } })
+  await assert.rejects(action, e => e.code === 'ai.invalid_response')
+  const connecting = setup()
+  const waiting = connecting.api.ask('g', 'q')
+  await flushPromises()
+  connecting.clock.run(90000)
+  await assert.rejects(waiting, e => e.code === 'ai.workflow_timeout')
+  connecting.sockets[0].authenticate()
+  await flushPromises()
+  assert.equal(connecting.sockets[0].sent.length, 1)
 })
