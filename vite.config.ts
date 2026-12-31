@@ -72,7 +72,9 @@ export default defineConfig({
     // https://github.com/uni-ku/root
     UniKuRoot(),
     // https://uni-echarts.xiaohe.ink
-    UniEcharts(),
+    // Only the starter chart examples need ECharts injection. Keep the product
+    // pages on uni-app's own SFC compiler.
+    UniEcharts({ include: './src/subEcharts/**/*.vue' }),
     // https://uni-helper.cn/plugin-uni
     Uni(),
     // https://github.com/uni-ku/bundle-optimizer
