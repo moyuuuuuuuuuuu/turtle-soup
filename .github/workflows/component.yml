@@ -11,7 +11,7 @@ on:
         required: true
         type: choice
         default: user-web
-        options: ["user-web"]
+        options: [user-web]
       deploy:
         description: Deploy the selected component after checks
         type: boolean
