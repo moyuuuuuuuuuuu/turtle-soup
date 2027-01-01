@@ -5,3 +5,23 @@ dist
 node_modules
 runtime
 *.log
+
+# Production contexts contain no local credentials, history or cache.
+.github
+**/.git
+**/.env.local
+**/.env.*.local
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/*.log
+**/.DS_Store
+**/node_modules
+**/__pycache__
+**/coverage
+**/.cache
+**/production.env*
+**/.env.komodo
