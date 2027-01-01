@@ -1,7 +1,8 @@
 name: Component CI and release
 on:
   push:
-    branches: [main, ci/scoped-release]
+    paths-ignore: ['docs/**', '**/*.md']
+    branches: [main, ci/auto-services]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -13,7 +14,7 @@ on:
         default: user-web
         options: [user-web]
       deploy:
-        description: Deploy the selected component after checks
+        description: Deploy the selected component after checks (off = preflight only)
         type: boolean
         default: false
 permissions:
@@ -22,10 +23,42 @@ jobs:
   verify:
     uses: ./.github/workflows/ci.yml
 
+  paths:
+    runs-on: ubuntu-latest
+    outputs:
+      user_web: ${{ steps.changed.outputs.user_web }}
+      deploy_user_web: ${{ steps.changed.outputs.deploy_user_web }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          config=false
+          user_web=false
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then
+            user_web=true
+          else
+            git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/changed"
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                docs/*|*.md) ;;
+                .github/*) config=true ;;
+                *) user_web=true ;;
+              esac
+            done < "$RUNNER_TEMP/changed"
+          fi
+          echo "deploy_user_web=$user_web" >> "$GITHUB_OUTPUT"
+          if [[ "$config" == true || "$GITHUB_REF" == refs/heads/ci/auto-services ]]; then user_web=true; fi
+          echo "user_web=$user_web" >> "$GITHUB_OUTPUT"
   build_user_web:
     name: Build user-web
-    needs: verify
-    if: (github.event_name == 'workflow_dispatch' && true) || (github.event_name != 'workflow_dispatch' && true)
+    needs: [verify, paths]
+    if: (github.event_name == 'workflow_dispatch' && inputs.target == 'user-web') || (github.event_name != 'workflow_dispatch' && needs.paths.outputs.user_web == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -40,7 +73,7 @@ jobs:
           persist-credentials: false
       - id: policy
         env:
-          PUBLISH: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (true && github.event_name == 'push')) }}
+          PUBLISH: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') }}
         run: echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - if: steps.policy.outputs.publish == 'true'
@@ -65,11 +98,15 @@ jobs:
           cache-from: type=gha,scope=user-web
           cache-to: type=gha,mode=max,scope=user-web
   release_user_web:
-    name: Release user-web ${{ needs.build_user_web.outputs.digest }}
-    needs: build_user_web
-    if: needs.build_user_web.outputs.publish == 'true' && vars.NAS_DEPLOY_ENABLED == 'true' && (inputs.deploy || (true && github.event_name == 'push'))
+    name: ${{ (inputs.deploy || (github.event_name == 'push' && needs.paths.outputs.deploy_user_web == 'true')) && vars.NAS_DEPLOY_ENABLED == 'true' && 'Release' || 'Preflight' }} user-web ${{ needs.build_user_web.outputs.digest }}
+    needs: [paths, build_user_web]
+    if: >-
+      !cancelled() && !failure() && needs.build_user_web.result == 'success' && needs.build_user_web.outputs.publish == 'true'
+    env:
+      DEPLOY: ${{ (inputs.deploy || (github.event_name == 'push' && needs.paths.outputs.deploy_user_web == 'true')) && vars.NAS_DEPLOY_ENABLED == 'true' }}
+      REQUESTED: ${{ inputs.deploy }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 65
     concurrency:
       group: nas-user-web
       cancel-in-progress: false
@@ -81,7 +118,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/komodo
-      - name: Request one service and verify completion
+      - name: Verify origin and request only the selected service
         env:
           KOMODO_API_KEY: ${{ secrets.KOMODO_API_KEY }}
           KOMODO_API_SECRET: ${{ secrets.KOMODO_API_SECRET }}
